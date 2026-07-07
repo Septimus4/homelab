@@ -7,7 +7,7 @@
 #
 #   # on host .2, with the repo checked out at $REPO:
 #   docker run --rm -v infra_traefik_dynamic:/d -v "$REPO":/r:ro \
-#     alpine cp /r/stacks/applications/traefik-dynamic/nextcloud.yml /d/nextcloud.yml
+#     alpine cp /r/stacks/nas-applications/traefik-dynamic/nextcloud.yml /d/nextcloud.yml
 #
 # Referenced cross-provider middlewares (fail2ban@docker, hsts@docker) are defined
 # on the traefik service in stacks/infra/compose.yaml.

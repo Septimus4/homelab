@@ -37,7 +37,7 @@ the sharing / office / SFTP features.
 3. **Create the Stack** in Komodo:
    - Server = the NAS server.
    - Source = **Git**, repo `Septimus4/homelab`, branch `master`,
-     run directory `stacks/applications`, file `compose.yaml`.
+     run directory `stacks/nas-applications`, file `compose.yaml`.
    - Environment = paste the keys/values from step 2.
    - **Do not deploy yet.**
 
@@ -82,7 +82,7 @@ so only DNS + the Traefik file-config are required.
 2. **Traefik file-config** — on host `.2` (see header of `traefik-dynamic/nextcloud.yml`):
    ```sh
    docker run --rm -v infra_traefik_dynamic:/d -v "$REPO":/r:ro \
-     alpine cp /r/stacks/applications/traefik-dynamic/nextcloud.yml /d/nextcloud.yml
+     alpine cp /r/stacks/nas-applications/traefik-dynamic/nextcloud.yml /d/nextcloud.yml
    ```
    Traefik hot-reloads. Requests a `le` (Let's Encrypt) cert automatically.
 3. **DNS:** OVH → add `nextcloud.boredlabs.co` pointing at your WAN IP (same target
