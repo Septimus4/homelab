@@ -1,0 +1,226 @@
+# opentak stack — OpenTAKServer (TAK server for ATAK / WinTAK / iTAK)
+# Deploy with: docker compose -p opentak --env-file stacks/opentak/.env \
+#   -f stacks/opentak/compose.yaml up -d
+#
+# Architecture (adapted from github.com/brian7704/OpenTAKServer-Docker for this lab):
+#   - Web UI / admin map  -> fronted by the infra Traefik at tak.${DOMAIN}
+#     (Let's Encrypt `le`). Traefik terminates public TLS and forwards to nginx:80.
+#   - TAK data plane (what ATAK/WinTAK/iTAK connect to) is published DIRECTLY on the
+#     host and port-forwarded on the router, because it uses TAK's own mutual-TLS with
+#     per-user CLIENT CERTIFICATES (the auth that lets you safely share with friends):
+#       * 8089/tcp  SSL CoT streaming  (ots_eud_handler_ssl, mutual TLS)
+#       * 8446/tcp  certificate enrollment (username/password -> issues a client cert)
+#       * 8443/tcp  Marti API           (mutual TLS, data packages / missions)
+#   - The OTS CA + server cert are baked into the opentakserver image and seeded into
+#     the shared `opentak_data` named volume (see deploy notes / pre-seed step), so all
+#     services (which run as uid 1000/ots) share one CA. NEVER bind-mount /app/ots from
+#     the repo — a fresh host dir would be empty + root-owned and break the CA/perms.
+#   - No local image builds, no bundled certbot (Traefik does public TLS), no plaintext
+#     8088 streaming, and MediaMTX video ports are internal-only (not exposed).
+#
+# Named volumes are external with stable names (repo convention) — create once:
+#   docker volume create opentak_data
+#   docker volume create opentak_pgdata
+#   docker volume create opentak_rabbitmq_data
+# On a FRESH opentak_data volume, seed it before first `up`:
+#   1. CA/server cert (auto): docker run --rm -v opentak_data:/app/ots \
+#        --entrypoint true ghcr.io/brian7704/opentakserver:master   # triggers image seed
+#   2. MediaMTX config: copy stacks/opentak/mediamtx/mediamtx.yml into the volume at
+#        /app/ots/mediamtx/mediamtx.yml (owned 1000:1024); OTS then injects its auth token.
+
+networks:
+  opentak_default:
+    name: opentak_default
+  infra_default:
+    external: true
+
+volumes:
+  opentak_data:            # shared /app/ots: CA, server cert, config.yml, uploads, recordings
+    external: true
+  opentak_pgdata:          # postgres/postgis data
+    external: true
+  opentak_rabbitmq_data:   # rabbitmq state
+    external: true
+
+# Shared OpenTAKServer runtime env (the app + its workers all need DB + broker + CA).
+x-ots-env: &ots-env
+  SQLALCHEMY_DATABASE_URI: postgresql+psycopg://ots:${POSTGRES_PASSWORD}@ots-db/ots
+  OTS_FQDN: tak.${DOMAIN}
+  OTS_RABBITMQ_SERVER_ADDRESS: rabbitmq
+  OTS_LISTENER_ADDRESS: 0.0.0.0
+  OTS_MEDIAMTX_API_ADDRESS: http://mediamtx:9997
+  TZ: Europe/Sofia
+
+services:
+  # --- Core Flask app + REST API (HTTP on 8081, loopback/internal only) ---
+  opentakserver:
+    image: ghcr.io/brian7704/opentakserver:master
+    container_name: opentakserver
+    hostname: opentakserver
+    restart: unless-stopped
+    tty: true
+    networks: [opentak_default]
+    environment: *ots-env
+    volumes:
+      - opentak_data:/app/ots
+    depends_on:
+      ots-db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8081/api/health || exit 1"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+
+  # --- CoT parser worker ---
+  ots_cot_parser:
+    image: ghcr.io/brian7704/ots_cot_parser:master
+    container_name: ots_cot_parser
+    hostname: ots_cot_parser
+    restart: unless-stopped
+    tty: true
+    command: python3 /app/venv/bin/cot_parser
+    networks: [opentak_default]
+    environment: *ots-env
+    volumes:
+      - opentak_data:/app/ots
+    depends_on:
+      opentakserver:
+        condition: service_healthy
+
+  # --- SSL CoT streaming: the main port ATAK/WinTAK/iTAK connect to (mutual TLS) ---
+  ots_eud_handler_ssl:
+    image: ghcr.io/brian7704/ots_eud_handler_ssl:master
+    container_name: ots_eud_handler_ssl
+    hostname: ots_eud_handler_ssl
+    restart: unless-stopped
+    tty: true
+    command: python3 /app/venv/bin/eud_handler --ssl
+    networks: [opentak_default]
+    environment: *ots-env
+    volumes:
+      - opentak_data:/app/ots
+    ports:
+      - "8089:8089"       # SSL CoT streaming (client-cert auth) -> port-forward on router
+    depends_on:
+      opentakserver:
+        condition: service_healthy
+
+  # --- React web UI (static, served internally on :80, proxied by nginx) ---
+  ots-webui:
+    image: ghcr.io/brian7704/opentakserver-ui:master
+    container_name: ots-webui
+    hostname: ots-webui
+    restart: unless-stopped
+    networks: [opentak_default]
+    # The image bakes a healthcheck for /health, which this UI doesn't serve (404 ->
+    # false "unhealthy"). The UI works (nginx-proxy fronts it); disable the noisy check.
+    healthcheck:
+      disable: true
+
+  # --- nginx: web UI front (via Traefik) + TLS for the TAK data-plane ports ---
+  # Stock nginx image + mounted templates/includes (no custom build). It reads the OTS
+  # server cert/CA from the shared volume (ro). envsubst fills ${OTS_FQDN} etc from env.
+  nginx-proxy:
+    image: nginx:mainline-bookworm
+    container_name: opentak-nginx
+    hostname: nginx-proxy
+    restart: unless-stopped
+    networks: [opentak_default, infra_default]
+    environment:
+      OTS_FQDN: tak.${DOMAIN}
+      OTS_WEBUI_ADDRESS: ots-webui
+      OTS_ADDRESS: opentakserver:8081
+      MTX_ADDRESS: mediamtx
+      CLIENT_MAX_BODY_SIZE: 512M
+      TZ: Europe/Sofia
+    ports:
+      - "8443:8443"       # Marti API (mutual TLS)          -> port-forward on router
+      - "8446:8446"       # certificate enrollment (TLS)    -> port-forward on router
+    volumes:
+      - opentak_data:/app/ots:ro
+      - ${HOMELAB_REPO_PATH}/stacks/opentak/nginx/templates:/etc/nginx/templates:ro
+      - ${HOMELAB_REPO_PATH}/stacks/opentak/nginx/includes:/etc/nginx/includes.d:ro
+      - ${HOMELAB_REPO_PATH}/stacks/opentak/nginx/entrypoint/10-default-ots.envsh:/docker-entrypoint.d/10-default-ots.envsh:ro
+    depends_on:
+      opentakserver:
+        condition: service_healthy
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=infra_default
+      - traefik.http.routers.opentak.rule=Host(`tak.${DOMAIN}`)
+      - traefik.http.routers.opentak.entrypoints=websecure
+      - traefik.http.routers.opentak.middlewares=fail2ban@docker,hsts@docker,opentak-sec-headers,opentak-compress
+      - traefik.http.routers.opentak.tls=true
+      - traefik.http.routers.opentak.tls.certresolver=le
+      - traefik.http.services.opentak.loadbalancer.server.port=80
+      - traefik.http.services.opentak.loadbalancer.passhostheader=true
+      - traefik.http.middlewares.opentak-compress.compress=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.browserXssFilter=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.contentTypeNosniff=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.frameDeny=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.permissionsPolicy=geolocation=(self), microphone=(), camera=()
+      - traefik.http.middlewares.opentak-sec-headers.headers.referrerPolicy=no-referrer
+      - traefik.http.middlewares.opentak-sec-headers.headers.stsIncludeSubdomains=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.stsPreload=true
+      - traefik.http.middlewares.opentak-sec-headers.headers.stsSeconds=31536000
+
+  # --- Message broker (MQTT/meshtastic backend + internal fan-out) ---
+  rabbitmq:
+    image: rabbitmq:latest
+    container_name: opentak-rabbitmq
+    hostname: rabbitmq
+    restart: unless-stopped
+    networks: [opentak_default]
+    volumes:
+      - opentak_rabbitmq_data:/var/lib/rabbitmq
+      - ${HOMELAB_REPO_PATH}/stacks/opentak/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ${HOMELAB_REPO_PATH}/stacks/opentak/rabbitmq/99-opentakserver.conf:/etc/rabbitmq/conf.d/99-opentakserver.conf:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+
+  # --- Video streaming server (RTSP/RTMP/HLS/WebRTC/SRT) — INTERNAL ONLY ---
+  # No host ports published (video not exposed externally per setup choice). ATAK video
+  # feeds work on-LAN; enable ports later if you want remote video.
+  mediamtx:
+    image: bluenviron/mediamtx:1.13.0-ffmpeg
+    container_name: opentak-mediamtx
+    hostname: mediamtx
+    restart: unless-stopped
+    networks: [opentak_default]
+    # OTS injects a secret MediaMTX auth token into this config at runtime, so MediaMTX
+    # reads it from the shared volume at /app/ots/mediamtx/mediamtx.yml (seeded ONCE from
+    # stacks/opentak/mediamtx/mediamtx.yml — see deploy notes above), NOT a repo bind
+    # mount, which would write the token back into git.
+    command: ["/app/ots/mediamtx/mediamtx.yml"]
+    volumes:
+      - opentak_data:/app/ots
+
+  # --- PostGIS database ---
+  ots-db:
+    image: postgis/postgis:18-3.6
+    container_name: opentak-db
+    hostname: ots-db
+    restart: unless-stopped
+    networks: [opentak_default]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_USER: ots
+      POSTGRES_DB: ots
+      PGUSER: ots
+      TZ: Europe/Sofia
+    volumes:
+      - opentak_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready"]
+      interval: 5s
+      timeout: 5s
+      retries: 10

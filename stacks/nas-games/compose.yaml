@@ -1,0 +1,39 @@
+# nas-games stack — FoundryVTT + Hytale dedicated server, runs on the NAS.
+# Komodo stack 'nas-games' (Files on Server: /volume2/compose/games/compose.yml).
+# Foundry account creds + admin key come from a co-located .env (see .env.example).
+
+services:
+  foundry:
+    image: felddy/foundryvtt:release
+    container_name: foundry
+    restart: unless-stopped
+    user: "1000:10"
+    environment:
+      FOUNDRY_USERNAME: ${FOUNDRY_USERNAME}
+      FOUNDRY_PASSWORD: ${FOUNDRY_PASSWORD}
+      FOUNDRY_ADMIN_KEY: ${FOUNDRY_ADMIN_KEY}
+      FOUNDRY_HOSTNAME: "foundry.boredlabs.co"
+      FOUNDRY_PROXY_SSL: "true"
+      TZ: "Europe/Sofia"
+    volumes:
+      - /volume2/compose/foundry/data:/data
+    ports:
+      - "192.168.50.3:30000:30000/tcp"
+
+  hytale:
+    image: deinfreu/hytale-server:latest
+    container_name: hytale-server
+    environment:
+      SERVER_IP: "0.0.0.0"
+      SERVER_PORT: "5520"
+      PROD: "FALSE"
+      DEBUG: "FALSE"
+      TZ: "Europe/Sofia"
+    restart: unless-stopped
+    ports:
+      - "5520:5520/udp"
+    volumes:
+      - /volume2/compose/hytale/data:/home/container
+      - /etc/machine-id:/etc/machine-id:ro
+    tty: true
+    stdin_open: true

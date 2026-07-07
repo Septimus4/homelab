@@ -49,13 +49,13 @@ services:
       - --entrypoints.rustdesk-21119-tcp.address=:21119/tcp
       - --entrypoints.web.http.redirections.entryPoint.to=websecure
       - --certificatesresolvers.le.acme.tlschallenge=true
-      - --certificatesresolvers.le.acme.email=william.leroux@outlook.fr
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL}
       - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.ovh.acme.dnschallenge.resolvers=1.1.1.1:53,8.8.8.8:53,9.9.9.9:53
       - --certificatesresolvers.ovh.acme.dnschallenge=true
       - --certificatesresolvers.ovh.acme.dnschallenge.provider=ovh
       - --certificatesresolvers.ovh.acme.dnschallenge.propagation.delaybeforechecks=120s
-      - --certificatesresolvers.ovh.acme.email=william.leroux@outlook.fr
+      - --certificatesresolvers.ovh.acme.email=${ACME_EMAIL}
       - --certificatesresolvers.ovh.acme.storage=/letsencrypt/acme.json
       - --log.level=INFO
       - --accesslog=true

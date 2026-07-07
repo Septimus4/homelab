@@ -1,0 +1,89 @@
+# nas-forgejo stack — Forgejo (git forge) + Postgres + Actions runner, runs on the NAS.
+# Komodo stack 'nas-forgejo' (Files on Server: /volume2/compose/forgejo/compose.yml).
+# Secrets come from a co-located .env (see .env.example).
+
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:15-rootless
+    container_name: forgejo
+    user: "1000:1000"
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+
+      FORGEJO__database__DB_TYPE: postgres
+      FORGEJO__database__HOST: postgres:5432
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD: ${FORGEJO_DB_PASSWORD}
+
+      FORGEJO__server__DOMAIN: forgejo.boredlabs.co
+      FORGEJO__server__ROOT_URL: https://forgejo.boredlabs.co/
+      FORGEJO__server__SSH_DOMAIN: forgejo.boredlabs.co
+      FORGEJO__server__SSH_PORT: "2222"
+      FORGEJO__server__PROTOCOL: http
+      FORGEJO__server__HTTP_PORT: "3000"
+
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__actions__DEFAULT_ACTIONS_URL: https://data.forgejo.org
+      FORGEJO__actions__LOG_RETENTION_DAYS: "90"
+      FORGEJO__actions__ARTIFACT_RETENTION_DAYS: "30"
+
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "false"
+
+    volumes:
+      - /volume1/forgejo/forgejo:/var/lib/gitea
+      - /volume1/forgejo/conf:/etc/gitea
+      - /etc/localtime:/etc/localtime:ro
+
+    ports:
+      - "3000:3000"
+      - "2222:2222"
+
+    networks:
+      - forgejo
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: forgejo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: forgejo
+      POSTGRES_PASSWORD: ${FORGEJO_DB_PASSWORD}
+      POSTGRES_DB: forgejo
+    volumes:
+      - /volume1/forgejo/postgres:/var/lib/postgresql/data
+    networks:
+      - forgejo
+
+  runner:
+    image: data.forgejo.org/forgejo/runner:12.7.3
+    container_name: forgejo-runner
+    user: "1001:1001"
+    group_add:
+      - "121"
+    restart: unless-stopped
+    depends_on:
+      - forgejo
+    volumes:
+      - /volume1/forgejo/runner:/data
+      - /volume2/forgejo/runner-cache:/cache
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: >-
+      /bin/sh -c '
+      while [ ! -f /data/config.yml ] || [ ! -f /data/.runner ]; do
+        echo "waiting for /data/config.yml and /data/.runner";
+        sleep 5;
+      done;
+      exec forgejo-runner daemon --config /data/config.yml
+      '
+    networks:
+      - forgejo
+
+networks:
+  forgejo:
+    driver: bridge
