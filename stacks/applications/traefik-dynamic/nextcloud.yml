@@ -1,0 +1,52 @@
+# Traefik FILE-provider config for Nextcloud on the NAS.
+# Traefik runs on host .2; Nextcloud runs on the NAS (.3). Cross-host containers
+# can't be discovered by docker labels, so Nextcloud is wired here as an explicit
+# URL backend. This file is the canonical (version-controlled) copy — apply it on
+# host .2 by dropping it into the `infra_traefik_dynamic` volume, which Traefik
+# watches at /etc/traefik/dynamic (providers.file.watch=true, hot-reload, no restart):
+#
+#   # on host .2, with the repo checked out at $REPO:
+#   docker run --rm -v infra_traefik_dynamic:/d -v "$REPO":/r:ro \
+#     alpine cp /r/stacks/applications/traefik-dynamic/nextcloud.yml /d/nextcloud.yml
+#
+# Referenced cross-provider middlewares (fail2ban@docker, hsts@docker) are defined
+# on the traefik service in stacks/infra/compose.yaml.
+
+http:
+  routers:
+    nextcloud:
+      rule: "Host(`nextcloud.boredlabs.co`)"
+      entryPoints: [websecure]
+      service: nextcloud
+      middlewares:
+        - nextcloud-dav@file
+        - nextcloud-headers@file
+        - fail2ban@docker
+        - hsts@docker
+      tls:
+        certResolver: le
+
+  services:
+    nextcloud:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://192.168.50.3:8020"
+
+  middlewares:
+    # Service-discovery redirects Nextcloud's setup check expects at the proxy:
+    nextcloud-dav:
+      redirectRegex:
+        permanent: true
+        regex: "https://([^/]+)/.well-known/(card|cal)dav"
+        replacement: "https://${1}/remote.php/dav/"
+    # Security headers (HSTS is added separately by hsts@docker to avoid duplication):
+    nextcloud-headers:
+      headers:
+        referrerPolicy: "no-referrer"
+        contentTypeNosniff: true
+        browserXssFilter: true
+        customFrameOptionsValue: "SAMEORIGIN"
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow"
+          X-Permitted-Cross-Domain-Policies: "none"

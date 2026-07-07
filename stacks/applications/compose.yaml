@@ -1,0 +1,154 @@
+# applications stack — Nextcloud + EuroOffice (OnlyOffice) + Paperless-ngx
+# Runs on the NAS (192.168.50.3 / a Komodo server), migrated from the Portainer
+# stack "applications" (compose id 8). Deployed by Komodo via GIT-MODE from
+# github.com/Septimus4/homelab — the NAS has no /repo checkout (unlike host .2),
+# so a git-ignored .env can't reach it: secrets come from the Komodo stack
+# Environment (UI). See .env.example for the keys and README.md to extract values.
+#
+# DATA IS ON HOST BIND MOUNTS on the NAS (not named volumes) — this migration is
+# data-safe because the paths below are EXACTLY those the Portainer stack used.
+# NEVER run the Portainer copy and this copy at the same time: they share Postgres
+# data dirs and host ports (8010/8020/8021) and would corrupt data / clash.
+#   Nextcloud : /volume1/compose-r1/nextcloud/{html,custom_apps,config,themes,data,postgres,redis}
+#               /volume2/compose/nextcloud/tmp
+#   EuroOffice: /volume1/compose-r1/eurooffice/data ; /volume2/compose/eurooffice/{logs,lib}
+#   Paperless : /volume1/compose-r1/paperless-ngx/{postgres,data,media}
+#               /volume2/compose/paperless-ngx/{redis,export,consume}
+#
+# EXTERNAL ACCESS: Nextcloud is published on the NAS at :8020 and fronted by the
+# Traefik on host .2 via a FILE-provider config (traefik-dynamic/nextcloud.yml).
+# Cross-host docker-label discovery is impossible, so there are deliberately no
+# traefik.* labels here.
+
+networks:
+  default:
+    name: nextcloud-eurooffice
+
+services:
+  # ==================== Nextcloud (the Drive) ====================
+  nc-db:
+    image: docker.io/library/postgres:16
+    container_name: nextcloud-db
+    restart: unless-stopped
+    volumes:
+      - /volume1/compose-r1/nextcloud/postgres:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: nextcloud
+      POSTGRES_USER: nextcloud
+      POSTGRES_PASSWORD: ${NEXTCLOUD_DB_PASSWORD}
+
+  nc-redis:
+    image: docker.io/library/redis:8
+    container_name: nextcloud-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - /volume1/compose-r1/nextcloud/redis:/data
+
+  nextcloud:
+    image: docker.io/library/nextcloud:stable
+    container_name: nextcloud
+    restart: unless-stopped
+    depends_on: [nc-db, nc-redis]
+    ports:
+      - "8020:80"        # LAN access + Traefik(.2) upstream -> http://192.168.50.3:8020
+    volumes:
+      - /volume1/compose-r1/nextcloud/html:/var/www/html
+      - /volume1/compose-r1/nextcloud/custom_apps:/var/www/html/custom_apps
+      - /volume1/compose-r1/nextcloud/config:/var/www/html/config
+      - /volume1/compose-r1/nextcloud/themes:/var/www/html/themes
+      - /volume1/compose-r1/nextcloud/data:/var/www/html/data
+      - /volume2/compose/nextcloud/tmp:/tmp
+    environment:
+      POSTGRES_HOST: nc-db
+      POSTGRES_DB: nextcloud
+      POSTGRES_USER: nextcloud
+      POSTGRES_PASSWORD: ${NEXTCLOUD_DB_PASSWORD}
+      REDIS_HOST: nc-redis
+      NEXTCLOUD_ADMIN_USER: admin
+      NEXTCLOUD_ADMIN_PASSWORD: ${NEXTCLOUD_ADMIN_PASSWORD}
+      NEXTCLOUD_TRUSTED_DOMAINS: "192.168.50.3 nextcloud.lan nextcloud.boredlabs.co"
+      # External-access overwrites. NOTE: the official image only applies these at
+      # INSTALL time, so they are ALSO enforced idempotently via `occ` (README Phase C).
+      # Kept here as the source of truth for those commands.
+      OVERWRITEHOST: "nextcloud.boredlabs.co"
+      OVERWRITEPROTOCOL: "https"
+      OVERWRITECLIURL: "https://nextcloud.boredlabs.co"
+      TRUSTED_PROXIES: "192.168.50.3 192.168.50.2 172.16.0.0/12"
+      PHP_MEMORY_LIMIT: 4096M
+      PHP_UPLOAD_LIMIT: 16G
+      TMPDIR: /tmp
+
+  # ==================== EuroOffice document server (OnlyOffice) ====================
+  eurooffice:
+    image: ghcr.io/euro-office/documentserver:latest
+    container_name: eurooffice-documentserver
+    restart: unless-stopped
+    depends_on: [nextcloud]
+    ports:
+      - "8021:80"        # to enable editing for EXTERNAL users, front this at
+                         # office.boredlabs.co too (README Phase D, optional dynamic file)
+    environment:
+      JWT_SECRET: ${EUROOFFICE_JWT_SECRET}
+      EXAMPLE_ENABLED: "false"
+    volumes:
+      - /volume2/compose/eurooffice/logs:/var/log/onlyoffice
+      - /volume1/compose-r1/eurooffice/data:/var/www/euro-office/Data
+      - /volume2/compose/eurooffice/lib:/var/lib/onlyoffice
+
+  # ==================== Paperless-ngx (OCR archive) ====================
+  broker:
+    image: docker.io/library/redis:8
+    container_name: applications-broker-1
+    restart: unless-stopped
+    volumes:
+      - /volume2/compose/paperless-ngx/redis:/data
+
+  db:
+    # was postgres:latest (running 18.4) — PINNED to avoid a silent major bump
+    # that would leave the data dir unreadable by a newer server.
+    image: docker.io/library/postgres:18
+    container_name: applications-db-1
+    restart: unless-stopped
+    volumes:
+      - /volume1/compose-r1/paperless-ngx/postgres:/var/lib/postgresql
+    environment:
+      POSTGRES_DB: paperless
+      POSTGRES_USER: paperless
+      POSTGRES_PASSWORD: ${PAPERLESS_DB_PASSWORD}
+
+  webserver:
+    image: ghcr.io/paperless-ngx/paperless-ngx:latest
+    container_name: applications-webserver-1
+    restart: unless-stopped
+    depends_on: [db, broker]
+    ports:
+      - "8010:8000"
+    volumes:
+      - /volume1/compose-r1/paperless-ngx/data:/usr/src/paperless/data
+      - /volume1/compose-r1/paperless-ngx/media:/usr/src/paperless/media
+      - /volume2/compose/paperless-ngx/export:/usr/src/paperless/export
+      - /volume2/compose/paperless-ngx/consume:/usr/src/paperless/consume
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBNAME: paperless
+      PAPERLESS_DBUSER: paperless
+      PAPERLESS_DBPASS: ${PAPERLESS_DB_PASSWORD}
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY}
+      PAPERLESS_TIME_ZONE: Europe/Sofia
+      PAPERLESS_URL: http://192.168.50.3:8010
+      USERMAP_UID: 1000
+      USERMAP_GID: 10
+      PAPERLESS_OCR_LANGUAGE: eng+fra+bul
+      PAPERLESS_OCR_LANGUAGES: eng fra bul
+      PAPERLESS_OCR_MODE: skip
+      PAPERLESS_OCR_ROTATE_PAGES: "true"
+      PAPERLESS_OCR_DESKEW: "true"
+      PAPERLESS_CONSUMER_POLLING: 10
+      PAPERLESS_CONSUMER_RECURSIVE: "true"
+      PAPERLESS_CONSUMER_SUBDIRS_AS_TAGS: "true"
+      PAPERLESS_FILENAME_FORMAT: "{{ created_year }}/{{ correspondent }}/{{ title }}"
+      PAPERLESS_ADMIN_USER: admin
+      PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD}
+      PAPERLESS_ADMIN_MAIL: admin@lan.local
