@@ -50,6 +50,10 @@ services:
     container_name: nextcloud
     restart: unless-stopped
     depends_on: [nc-db, nc-redis]
+    # Put www-data (uid 33) in the 'users' group (gid 100) so it can share files
+    # in /volume1/Public with the SFTP users (william, sajida, ...) who are also in it.
+    group_add:
+      - "100"
     ports:
       - "8020:80"        # LAN access + Traefik(.2) upstream -> http://192.168.50.3:8020
     volumes:
@@ -59,6 +63,9 @@ services:
       - /volume1/compose-r1/nextcloud/themes:/var/www/html/themes
       - /volume1/compose-r1/nextcloud/data:/var/www/html/data
       - /volume2/compose/nextcloud/tmp:/tmp
+      # Shared "Public" team folder, ALSO exposed via SFTP (same files, no copy).
+      # Added inside Nextcloud as a Local External Storage pointing at /mnt/public.
+      - /volume1/Public:/mnt/public
     environment:
       POSTGRES_HOST: nc-db
       POSTGRES_DB: nextcloud
