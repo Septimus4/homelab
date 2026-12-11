@@ -165,8 +165,16 @@ services:
       LIVEKIT_URL: wss://matrix-rtc.${DOMAIN}/livekit/sfu
       LIVEKIT_KEY: ${LIVEKIT_KEY}
       LIVEKIT_SECRET: ${LIVEKIT_SECRET}
-      LIVEKIT_JWT_BIND: ":8080"   # replaces deprecated LIVEKIT_JWT_PORT
-      LIVEKIT_FULL_ACCESS_HOMESERVERS: ${DOMAIN}
+      # Leave LIVEKIT_JWT_BIND unset. lk-jwt-service v0.6.0 defaults the server
+      # bind to :8080, but its bundled healthcheck expects the env value to be a
+      # bare port and fails on ":8080" with http://localhost::8080/healthz.
+      # >= 0.11.0 runs only as a Synapse application service (2026-12-11). Tokens must
+      # match /data/lk-jwt-service-registration.yaml in the synapse volume (loaded via
+      # app_service_config_files). LIVEKIT_FULL_ACCESS_HOMESERVERS was removed upstream.
+      LIVEKIT_HS_SERVER_NAME: ${DOMAIN}
+      LIVEKIT_AS_TOKEN: ${LIVEKIT_AS_TOKEN}
+      LIVEKIT_HS_TOKEN: ${LIVEKIT_HS_TOKEN}
+      LIVEKIT_CS_API_URL_OVERRIDES: ${DOMAIN}=http://matrix-synapse:8008
       LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS: "30"
     labels:
       - traefik.enable=true
